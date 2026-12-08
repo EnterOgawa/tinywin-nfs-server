@@ -544,15 +544,11 @@ public class NfsModeStore {
 			}
 		}
 
-		// 移動対象がない場合
-		if( movedMap.isEmpty()) {
-			return false ;
-		}
-
-		values.keySet().removeIf( key -> key.equals( sourcePrefix) || key.startsWith( sourcePrefix + "/")) ;
-		values.keySet().removeIf( key -> key.equals( targetPrefix) || key.startsWith( targetPrefix + "/")) ;
+		// 移動元に属性がなくても、上書きされた対象の属性は破棄する
+		boolean removedSource = removeTreeValues( values, sourcePrefix) ;
+		boolean removedTarget = removeTreeValues( values, targetPrefix) ;
 		values.putAll( movedMap) ;
-		return true ;
+		return removedSource || removedTarget ;
 	}
 
 	//--------------------------------------------------------------------------

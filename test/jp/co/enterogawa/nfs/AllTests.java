@@ -22,6 +22,7 @@ import jp.co.enterogawa.nfs.diagnostic.NfsDiagnostics.CaseCollision;
 import jp.co.enterogawa.nfs.diagnostic.NfsDiagnostics.DiagnosticReport;
 import jp.co.enterogawa.nfs.export.FileHandle;
 import jp.co.enterogawa.nfs.export.FileHandleTable;
+import jp.co.enterogawa.nfs.export.NfsModeStore;
 import jp.co.enterogawa.nfs.io.WriteFileCache;
 import jp.co.enterogawa.nfs.program.MountV1Program;
 import jp.co.enterogawa.nfs.program.NfsStatus;
@@ -135,6 +136,7 @@ public class AllTests {
 		runTest( "Write cache flush", this::testWriteCacheFlush) ;
 		runTest( "NFSv2 filename charset", this::testNfsV2FilenameCharset) ;
 		runTest( "File handle persistence", this::testFileHandlePersistence) ;
+		runTest( "Case-sensitive export keys", this::testCaseSensitiveExportKeys) ;
 		System.out.println( "TEST PASSED: " + runCount + " tests") ;
 	}
 
@@ -1331,15 +1333,33 @@ public class AllTests {
 		XdrWriter createArguments = new XdrWriter() ;
 		writeDiropargsV3( createArguments, rootHandle, "v3-created.txt") ;
 		createArguments.writeInt( 0) ;
-		writeSattr3Unset( createArguments) ;
+		writeSattr3Mode( createArguments, 0444) ;
 		XdrReader createReader = new XdrReader( handleWithAuthSys( program, RpcConstants.PROGRAM_NFS, 3, 8, createArguments, 1234, 5678).toByteArray()) ;
 
 		assertEquals( "v3 create status", NfsStatus.OK, createReader.readInt()) ;
 		assertTrue( "v3 create handle follows", createReader.readBoolean()) ;
-		assertEquals( "v3 create handle", FileHandle.LENGTH, createReader.readOpaque().length) ;
+		byte[] createdHandle = createReader.readOpaque() ;
+		assertEquals( "v3 create handle", FileHandle.LENGTH, createdHandle.length) ;
 		assertPostOpAttrOwnerV3( createReader, "v3 create owner", 1234, 5678) ;
 		skipWccDataV3( createReader) ;
 		assertTrue( "v3 create exists", Files.exists( root.resolve( "v3-created.txt"), LinkOption.NOFOLLOW_LINKS)) ;
+		XdrReader retry = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 3, 8, createArguments).toByteArray()) ;
+		assertEquals( "v3 unchecked create retry", NfsStatus.OK, retry.readInt()) ;
+		XdrWriter write = new XdrWriter() ;
+		write.writeOpaque( createdHandle) ;
+		write.writeLong( 0) ;
+		write.writeInt( 1) ;
+		write.writeInt( 2) ;
+		write.writeOpaque( new byte[] { 'X' }) ;
+		XdrReader written = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 3, 7, write).toByteArray()) ;
+		assertEquals( "v3 extract writes a 0444 file", NfsStatus.OK, written.readInt()) ;
+		XdrWriter getattr = new XdrWriter() ;
+		getattr.writeOpaque( createdHandle) ;
+		XdrReader attr = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 3, 1, getattr).toByteArray()) ;
+		assertEquals( "v3 extract getattr", NfsStatus.OK, attr.readInt()) ;
+		attr.readInt() ;
+		assertEquals( "v3 extracted file mode", 0444, attr.readInt() & 07777) ;
+		assertEquals( "v3 extracted file data", "X", Files.readString( root.resolve( "v3-created.txt"))) ;
 
 		XdrWriter removeArguments = new XdrWriter() ;
 		writeDiropargsV3( removeArguments, rootHandle, "v3-created.txt") ;
@@ -1365,15 +1385,21 @@ public class AllTests {
 	private void assertMkdirRmdirV3(NfsV3Program program, FileHandle rootHandle, Path root) throws IOException {
 		XdrWriter mkdirArguments = new XdrWriter() ;
 		writeDiropargsV3( mkdirArguments, rootHandle, "v3-dir") ;
-		writeSattr3Unset( mkdirArguments) ;
+		writeSattr3Mode( mkdirArguments, 02750) ;
 		XdrReader mkdirReader = new XdrReader( handleWithAuthSys( program, RpcConstants.PROGRAM_NFS, 3, 9, mkdirArguments, 2234, 6678).toByteArray()) ;
 
 		assertEquals( "v3 mkdir status", NfsStatus.OK, mkdirReader.readInt()) ;
 		assertTrue( "v3 mkdir handle follows", mkdirReader.readBoolean()) ;
-		mkdirReader.readOpaque() ;
+		byte[] directoryHandle = mkdirReader.readOpaque() ;
 		assertPostOpAttrOwnerV3( mkdirReader, "v3 mkdir owner", 2234, 6678) ;
 		skipWccDataV3( mkdirReader) ;
 		assertTrue( "v3 mkdir exists", Files.isDirectory( root.resolve( "v3-dir"), LinkOption.NOFOLLOW_LINKS)) ;
+		XdrWriter getattr = new XdrWriter() ;
+		getattr.writeOpaque( directoryHandle) ;
+		XdrReader attr = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 3, 1, getattr).toByteArray()) ;
+		assertEquals( "v3 extracted directory getattr", NfsStatus.OK, attr.readInt()) ;
+		attr.readInt() ;
+		assertEquals( "v3 extracted directory mode", 02750, attr.readInt() & 07777) ;
 
 		XdrWriter rmdirArguments = new XdrWriter() ;
 		writeDiropargsV3( rmdirArguments, rootHandle, "v3-dir") ;
@@ -1713,6 +1739,81 @@ public class AllTests {
 		assertBytes( "persistent handle", firstHandle.getValue(), secondHandle.getValue()) ;
 		assertEquals( "persistent path", file.toString(), restartedTable.getPath( firstHandle).toString()) ;
 		context.close() ;
+	}
+
+	//--------------------------------------------------------------------------
+	/**
+	 * 大文字・小文字が異なるパスのハンドルを個別に管理できることを確認します。<br><br>
+	 *
+	 * <p>メソッド名称： 大文字・小文字区別共有キー確認</p>
+	 *
+	 * @throws IOException	設定または永続化確認異常
+	 */
+	//--------------------------------------------------------------------------
+	private void testCaseSensitiveExportKeys() throws IOException {
+		TestContext context = createContext() ;
+		Path configPath = Path.of( "work", "tmp", "test-case-sensitive.properties") ;
+		try {
+			Path root = context.getRoot() ;
+			Files.writeString( configPath, "export.path=" + root.toString().replace( "\\", "\\\\")
+					+ "\nexport.case.sensitive=true\n") ;
+			NfsServerConfig config = NfsServerConfig.load( configPath) ;
+			assertTrue( "case-sensitive export configured", config.getExports().get( 0).isCaseSensitive()) ;
+			assertTrue( "existing export default", !context.getConfig().getExports().get( 0).isCaseSensitive()) ;
+
+			FileHandleTable table = new FileHandleTable( config.getExports()) ;
+			Path upperDirectory = root.resolve( "Dir") ;
+			Path lowerDirectory = root.resolve( "dir") ;
+			FileHandle upper = table.getOrCreate( upperDirectory.resolve( "File.h")) ;
+			FileHandle lower = table.getOrCreate( upperDirectory.resolve( "file.h")) ;
+			Path otherPath = lowerDirectory.resolve( "File.h") ;
+			FileHandle other = table.getOrCreate( otherPath) ;
+			assertTrue( "case variants have distinct file IDs", table.getFileId( upper) != table.getFileId( lower)) ;
+			assertTrue( "case variant directory is outside subtree", !table.pathKey( otherPath).startsWith( table.pathKey( upperDirectory))) ;
+
+			Path renamed = root.resolve( "DIR") ;
+			table.move( upperDirectory, renamed) ;
+			table.flush() ;
+			FileHandleTable restored = new FileHandleTable( config.getExports()) ;
+			assertEquals( "renamed uppercase file", renamed.resolve( "File.h").toString(), restored.getPath( upper).toString()) ;
+			assertEquals( "renamed lowercase file", renamed.resolve( "file.h").toString(), restored.getPath( lower).toString()) ;
+			restored.forgetTree( renamed) ;
+			assertTrue( "removed subtree has no handle", restored.getPath( upper) == null) ;
+			assertEquals( "other case subtree remains", otherPath.toString(), restored.getPath( other).toString()) ;
+
+			NfsModeStore modes = new NfsModeStore( config.getExports()) ;
+			Path upperFile = renamed.resolve( "File.h") ;
+			Path lowerFile = renamed.resolve( "file.h") ;
+			modes.setMode( upperFile, 0751) ;
+			modes.setMode( lowerFile, 0440) ;
+			modes.flush() ;
+			NfsModeStore restoredModes = new NfsModeStore( config.getExports()) ;
+			assertEquals( "uppercase file mode persisted", 0751, restoredModes.getMode( upperFile, 0644)) ;
+			assertEquals( "lowercase file mode persisted", 0440, restoredModes.getMode( lowerFile, 0644)) ;
+			restoredModes.move( renamed.resolve( "new.h"), upperFile) ;
+			assertEquals( "replacement does not inherit stale mode", 0644, restoredModes.getMode( upperFile, 0644)) ;
+			assertEquals( "lowercase file mode unchanged", 0440, restoredModes.getMode( lowerFile, 0644)) ;
+
+			NfsV3Program program = new NfsV3Program( config, restored) ;
+			try {
+				XdrWriter request = new XdrWriter() ;
+				request.writeOpaque( restored.getRootHandle().getValue()) ;
+				XdrReader reply = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 3, 20, request).toByteArray()) ;
+				assertEquals( "case-sensitive PATHCONF status", NfsStatus.OK, reply.readInt()) ;
+				skipPostOpAttrV3( reply) ;
+				reply.readInt() ;
+				reply.readInt() ;
+				reply.readBoolean() ;
+				reply.readBoolean() ;
+				assertTrue( "case-sensitive PATHCONF", !reply.readBoolean()) ;
+				assertTrue( "case-preserving PATHCONF", reply.readBoolean()) ;
+			} finally {
+				program.close() ;
+			}
+		} finally {
+			Files.deleteIfExists( configPath) ;
+			context.close() ;
+		}
 	}
 
 	//--------------------------------------------------------------------------
@@ -2258,6 +2359,14 @@ public class AllTests {
 		readOnlyReader.readInt() ;
 		assertEquals( "setattr readonly mode", 0, readOnlyReader.readInt() & 0222) ;
 
+	XdrWriter explicitMode = new XdrWriter() ;
+	explicitMode.writeFixedOpaque( handle.getValue()) ;
+	writeSattrMode( explicitMode, 07777) ;
+	XdrReader explicitResult = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 2, 2, explicitMode).toByteArray()) ;
+	assertEquals( "setattr explicit special bits status", NfsStatus.OK, explicitResult.readInt()) ;
+	explicitResult.readInt() ;
+	assertEquals( "setattr explicit 07777 is not the legacy sentinel", 07777, explicitResult.readInt() & 07777) ;
+
 		XdrWriter writableArguments = new XdrWriter() ;
 		writableArguments.writeFixedOpaque( handle.getValue()) ;
 		writeSattrMode( writableArguments, 0755) ;
@@ -2365,7 +2474,7 @@ public class AllTests {
 		int mtimeSeconds = 1700000100 ;
 		XdrWriter arguments = new XdrWriter() ;
 		arguments.writeFixedOpaque( handle.getValue()) ;
-		writeSattrTimes( arguments, atimeSeconds, mtimeSeconds) ;
+	writeSattrTimes( arguments, -1, atimeSeconds, mtimeSeconds) ;
 		XdrWriter response = handle( program, RpcConstants.PROGRAM_NFS, 2, 2, arguments) ;
 		XdrReader reader = new XdrReader( response.toByteArray()) ;
 
@@ -2443,13 +2552,14 @@ public class AllTests {
 
 		XdrWriter createArguments = new XdrWriter() ;
 		writeDiropargs( createArguments, rootHandle, ".rename-overwrite-target.txt.tmp") ;
-		writeSattrUnset( createArguments) ;
+	writeSattrMode( createArguments, 0xffff) ;
 		XdrWriter createResponse = handle( program, RpcConstants.PROGRAM_NFS, 2, 9, createArguments) ;
 		XdrReader createReader = new XdrReader( createResponse.toByteArray()) ;
 
 		assertEquals( "temp create status", NfsStatus.OK, createReader.readInt()) ;
 		FileHandle tempHandle = new FileHandle( createReader.readFixedOpaque( FileHandle.LENGTH)) ;
-		skipAttributes( createReader) ;
+	createReader.readInt() ;
+	assertEquals( "v2 legacy unset uses the default file mode", 0644, createReader.readInt() & 07777) ;
 
 		XdrWriter writeArguments = new XdrWriter() ;
 		byte[] data = "temp rename edit".getBytes( StandardCharsets.UTF_8) ;
@@ -2490,14 +2600,39 @@ public class AllTests {
 	private void assertCreateFile(NfsV2Program program, FileHandle rootHandle, Path root) throws IOException {
 		XdrWriter createArguments = new XdrWriter() ;
 		writeDiropargs( createArguments, rootHandle, "created.txt") ;
-		writeSattrUnset( createArguments) ;
+		writeSattrMode( createArguments, 0444) ;
 		XdrWriter createResponse = handleWithAuthSys( program, RpcConstants.PROGRAM_NFS, 2, 9, createArguments, 1234, 5678) ;
 		XdrReader createReader = new XdrReader( createResponse.toByteArray()) ;
 
 		assertEquals( "create status", NfsStatus.OK, createReader.readInt()) ;
-		assertEquals( "create handle length", FileHandle.LENGTH, createReader.readFixedOpaque( FileHandle.LENGTH).length) ;
+		byte[] createdHandle = createReader.readFixedOpaque( FileHandle.LENGTH) ;
+		assertEquals( "create handle length", FileHandle.LENGTH, createdHandle.length) ;
 		assertAttributesOwner( createReader, "create owner", 1234, 5678) ;
 		assertTrue( "create exists", Files.exists( root.resolve( "created.txt"), LinkOption.NOFOLLOW_LINKS)) ;
+		XdrWriter write = new XdrWriter() ;
+		write.writeFixedOpaque( createdHandle) ;
+		write.writeInt( 0) ;
+		write.writeInt( 0) ;
+		write.writeInt( 1) ;
+		write.writeOpaque( new byte[] { 'X' }) ;
+		XdrReader written = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 2, 8, write).toByteArray()) ;
+		assertEquals( "v2 extract writes a 0444 file", NfsStatus.OK, written.readInt()) ;
+		written.readInt() ;
+		assertEquals( "v2 extracted file mode", 0444, written.readInt() & 07777) ;
+		assertEquals( "v2 extracted file data", "X", Files.readString( root.resolve( "created.txt"))) ;
+
+		// 古いNFSv2クライアントの未指定モードで、展開時の時刻だけを変更する
+		int modifiedSeconds = 1700000100 ;
+		XdrWriter setTime = new XdrWriter() ;
+		setTime.writeFixedOpaque( createdHandle) ;
+		writeSattrTimes( setTime, 0xffff, 1700000000, modifiedSeconds) ;
+		XdrReader updated = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 2, 2, setTime).toByteArray()) ;
+		assertEquals( "v2 legacy time setattr status", NfsStatus.OK, updated.readInt()) ;
+		updated.readInt() ;
+		assertEquals( "v2 legacy unset preserves extracted file mode", 0444, updated.readInt() & 07777) ;
+		assertEquals( "v2 legacy unset preserves extracted file data", "X", Files.readString( root.resolve( "created.txt"))) ;
+		assertEquals( "v2 legacy setattr updates mtime", modifiedSeconds,
+				(int) Files.getLastModifiedTime( root.resolve( "created.txt")).toInstant().getEpochSecond()) ;
 
 		XdrWriter removeArguments = new XdrWriter() ;
 		writeDiropargs( removeArguments, rootHandle, "created.txt") ;
@@ -2548,14 +2683,28 @@ public class AllTests {
 	private void assertMkdirAndRmdir(NfsV2Program program, FileHandle rootHandle, Path root) throws IOException {
 		XdrWriter mkdirArguments = new XdrWriter() ;
 		writeDiropargs( mkdirArguments, rootHandle, "created-dir") ;
-		writeSattrUnset( mkdirArguments) ;
+		mkdirArguments.writeInt( 040000 | 02750) ;
+		mkdirArguments.writeInt( -1) ;
+		mkdirArguments.writeInt( -1) ;
+		mkdirArguments.writeInt( 0) ;
+		mkdirArguments.writeInt( -1) ;
+		mkdirArguments.writeInt( -1) ;
+		mkdirArguments.writeInt( -1) ;
+		mkdirArguments.writeInt( -1) ;
 		XdrWriter mkdirResponse = handleWithAuthSys( program, RpcConstants.PROGRAM_NFS, 2, 14, mkdirArguments, 2234, 6678) ;
 		XdrReader mkdirReader = new XdrReader( mkdirResponse.toByteArray()) ;
 
 		assertEquals( "mkdir status", NfsStatus.OK, mkdirReader.readInt()) ;
-		assertEquals( "mkdir handle length", FileHandle.LENGTH, mkdirReader.readFixedOpaque( FileHandle.LENGTH).length) ;
+		byte[] directoryHandle = mkdirReader.readFixedOpaque( FileHandle.LENGTH) ;
+		assertEquals( "mkdir handle length", FileHandle.LENGTH, directoryHandle.length) ;
 		assertAttributesOwner( mkdirReader, "mkdir owner", 2234, 6678) ;
 		assertTrue( "mkdir exists", Files.isDirectory( root.resolve( "created-dir"), LinkOption.NOFOLLOW_LINKS)) ;
+		XdrWriter getattr = new XdrWriter() ;
+		getattr.writeFixedOpaque( directoryHandle) ;
+		XdrReader attr = new XdrReader( handle( program, RpcConstants.PROGRAM_NFS, 2, 1, getattr).toByteArray()) ;
+		assertEquals( "v2 extracted directory getattr", NfsStatus.OK, attr.readInt()) ;
+		attr.readInt() ;
+		assertEquals( "v2 extracted directory mode", 02750, attr.readInt() & 07777) ;
 
 		XdrWriter rmdirArguments = new XdrWriter() ;
 		writeDiropargs( rmdirArguments, rootHandle, "created-dir") ;
@@ -3957,12 +4106,13 @@ public class AllTests {
 	 * <p>メソッド名称： 時刻指定sattr書込</p>
 	 *
 	 * @param writer		書込
+	 * @param mode		モードまたは未指定値
 	 * @param atimeSeconds	アクセス時刻秒
 	 * @param mtimeSeconds	更新時刻秒
 	 */
 	//--------------------------------------------------------------------------
-	private void writeSattrTimes(XdrWriter writer, int atimeSeconds, int mtimeSeconds) {
-		writer.writeInt( -1) ;
+	private void writeSattrTimes(XdrWriter writer, int mode, int atimeSeconds, int mtimeSeconds) {
+		writer.writeInt( mode) ;
 		writer.writeInt( -1) ;
 		writer.writeInt( -1) ;
 		writer.writeInt( -1) ;

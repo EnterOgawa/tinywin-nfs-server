@@ -1,6 +1,6 @@
 # NFS 手続きカバレッジ
 
-この表は TinyWinNFS Server v2.1.0 時点の実装状況です。
+この表は TinyWinNFS Server v2.2.0 の実装状況です。
 
 ## 区分
 

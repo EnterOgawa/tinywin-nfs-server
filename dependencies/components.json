@@ -54,21 +54,21 @@
     ]
   },
   "runtime": {
-    "version": "21.0.11",
+    "version": "21.0.13.1",
     "implementor": "Eclipse Adoptium",
-    "implementorVersion": "Temurin-21.0.11+10",
+    "implementorVersion": "Temurin-21.0.13.1+2",
     "architecture": "x86_64",
     "license": "GPL-2.0-only WITH Classpath-exception-2.0",
     "sources": [
       {
-        "fileName": "OpenJDK21U-jdk-sources_21.0.11_10.tar.gz",
-        "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.11%2B10/OpenJDK21U-jdk-sources_21.0.11_10.tar.gz",
-        "sha256": "891A3DD2341C37580FB81B56C4262F135E90C8F2ACB059ADB6FF0FDD76AE4385"
+        "fileName": "OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+        "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+        "sha256": "427E3EAEC042F61C93258B5A42C86F3DDBAD45A2BA95132DD4A3E3C07414BC8C"
       },
       {
         "fileName": "temurin-build-sources.zip",
-        "url": "https://github.com/adoptium/temurin-build/archive/a612825ee82a20ac872d60958c349854c1f29a8e.zip",
-        "sha256": "DCCCA499B606D803137B13DCB090C509CE9A4141090274D58953658876AA48EE"
+        "url": "https://github.com/adoptium/temurin-build/archive/8d9fd6fa96e5066571a13823b07c2934e5958d8b.zip",
+        "sha256": "CE0AC52837F14D82E60B3BC0F3607EC77DDE97208BFE93826F73C0B85133380D"
       }
     ]
   }

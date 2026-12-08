@@ -7,9 +7,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
+import jp.co.enterogawa.nfs.config.NfsExport;
 import jp.co.enterogawa.nfs.config.NfsServerConfig;
+import jp.co.enterogawa.nfs.export.ExportPathKey;
 
 //------------------------------------------------------------------------------
 /**
@@ -41,7 +44,10 @@ public class WriteFileCache implements AutoCloseable {
 	private final long					idleMillis ;
 
 	/** エントリ */
-	private final LinkedHashMap<Path, Entry> entries = new LinkedHashMap<Path, Entry>( 16, 0.75f, true) ;
+	private final LinkedHashMap<ExportPathKey, Entry> entries = new LinkedHashMap<>( 16, 0.75f, true) ;
+
+	/** 公開定義 */
+	private final List<NfsExport>		exports ;
 
 	/** クリーナースレッド */
 	private final Thread					cleanerThread ;
@@ -59,6 +65,7 @@ public class WriteFileCache implements AutoCloseable {
 	 */
 	//--------------------------------------------------------------------------
 	public WriteFileCache( NfsServerConfig config) {
+		exports = config.getExports() ;
 		enabled = config.isWriteCacheEnabled() ;
 		maxOpenFiles = config.getWriteCacheMaxOpenFiles() ;
 		idleMillis = config.getWriteCacheIdleMillis() ;
@@ -95,7 +102,7 @@ public class WriteFileCache implements AutoCloseable {
 			return ;
 		}
 
-		Path key = toKey( path) ;
+		ExportPathKey key = toKey( path) ;
 		long now = System.currentTimeMillis() ;
 		closeExpired( now) ;
 		Entry entry = entries.get( key) ;
@@ -103,7 +110,7 @@ public class WriteFileCache implements AutoCloseable {
 		// キャッシュに存在しない場合
 		if( entry == null) {
 			closeEldestUntilOpenable() ;
-			entry = new Entry( key) ;
+			entry = new Entry( key.path()) ;
 			entries.put( key, entry) ;
 		}
 
@@ -133,7 +140,7 @@ public class WriteFileCache implements AutoCloseable {
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void sync( Path path) throws IOException {
-		Path key = toKey( path) ;
+		ExportPathKey key = toKey( path) ;
 		Entry entry = entries.get( key) ;
 
 		// キャッシュ済みの場合
@@ -157,7 +164,7 @@ public class WriteFileCache implements AutoCloseable {
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void close( Path path) throws IOException {
-		Path key = toKey( path) ;
+		ExportPathKey key = toKey( path) ;
 		Entry entry = entries.remove( key) ;
 
 		// 対象がキャッシュに存在する場合
@@ -177,12 +184,12 @@ public class WriteFileCache implements AutoCloseable {
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void closeTree( Path path) throws IOException {
-		Path root = toKey( path) ;
-		Iterator<Map.Entry<Path, Entry>> iterator = entries.entrySet().iterator() ;
+		ExportPathKey root = toKey( path) ;
+		Iterator<Map.Entry<ExportPathKey, Entry>> iterator = entries.entrySet().iterator() ;
 
 		// 対象ツリー配下のキャッシュエントリを順次閉じる
 		while( iterator.hasNext()) {
-			Map.Entry<Path, Entry> current = iterator.next() ;
+			Map.Entry<ExportPathKey, Entry> current = iterator.next() ;
 
 			// 対象ツリー配下の場合
 			if( current.getKey().startsWith( root)) {
@@ -324,11 +331,11 @@ public class WriteFileCache implements AutoCloseable {
 	 */
 	//--------------------------------------------------------------------------
 	private void closeExpired( long now) {
-		Iterator<Map.Entry<Path, Entry>> iterator = entries.entrySet().iterator() ;
+		Iterator<Map.Entry<ExportPathKey, Entry>> iterator = entries.entrySet().iterator() ;
 
 		// 期限切れキャッシュエントリを順次確認して閉じる
 		while( iterator.hasNext()) {
-			Map.Entry<Path, Entry> current = iterator.next() ;
+			Map.Entry<ExportPathKey, Entry> current = iterator.next() ;
 
 			// アイドル時間内の場合
 			if( now - current.getValue().getLastAccessMillis() <= idleMillis) {
@@ -350,14 +357,14 @@ public class WriteFileCache implements AutoCloseable {
 	private void closeEldestUntilOpenable() {
 		// 最大オープン数を下回るまで古いキャッシュエントリを閉じる
 		while( entries.size() >= maxOpenFiles) {
-			Iterator<Map.Entry<Path, Entry>> iterator = entries.entrySet().iterator() ;
+			Iterator<Map.Entry<ExportPathKey, Entry>> iterator = entries.entrySet().iterator() ;
 
 			// エントリが存在しない場合
 			if( !iterator.hasNext()) {
 				return ;
 			}
 
-			Map.Entry<Path, Entry> eldest = iterator.next() ;
+			Map.Entry<ExportPathKey, Entry> eldest = iterator.next() ;
 			iterator.remove() ;
 			closeQuietly( eldest.getValue()) ;
 		}
@@ -374,7 +381,7 @@ public class WriteFileCache implements AutoCloseable {
 	 * @throws IOException	クローズ異常
 	 */
 	//--------------------------------------------------------------------------
-	private void closeEntry( Path key, Entry entry) throws IOException {
+	private void closeEntry( ExportPathKey key, Entry entry) throws IOException {
 		entries.remove( key) ;
 		entry.close() ;
 	}
@@ -406,8 +413,8 @@ public class WriteFileCache implements AutoCloseable {
 	 * @return	キャッシュキー
 	 */
 	//--------------------------------------------------------------------------
-	private Path toKey( Path path) {
-		return path.toAbsolutePath().normalize() ;
+	private ExportPathKey toKey( Path path) {
+		return ExportPathKey.of( path, exports) ;
 	}
 
 	//------------------------------------------------------------------------------

@@ -59,7 +59,7 @@ public class FileHandleTable {
 	private final AtomicInteger			nextId = new AtomicInteger( 2) ;
 
 	/** パス別ファイルハンドル */
-	private final Map<Path, FileHandle>	pathMap = new HashMap<Path, FileHandle>() ;
+	private final Map<ExportPathKey, FileHandle>	pathMap = new HashMap<>() ;
 
 	/** ファイルハンドル別パス */
 	private final Map<String, Path>		handleMap = new HashMap<String, Path>() ;
@@ -121,7 +121,7 @@ public class FileHandleTable {
 			FileHandle handle = createHandle( id) ;
 			rootIds.add( id) ;
 			rootHandleMap.put( export.getName(), handle) ;
-			pathMap.put( export.getPath(), handle) ;
+			pathMap.put( new ExportPathKey( export.getPath(), export.isCaseSensitive()), handle) ;
 			handleMap.put( handle.key(), export.getPath()) ;
 
 			// 先頭公開ルートの場合
@@ -273,6 +273,20 @@ public class FileHandleTable {
 
 	//--------------------------------------------------------------------------
 	/**
+	 * 公開設定に従うパスキーを取得します。<br><br>
+	 *
+	 * <p>メソッド名称： パスキー取得</p>
+	 *
+	 * @param path	対象パス
+	 * @return	パスキー
+	 */
+	//--------------------------------------------------------------------------
+	public final ExportPathKey pathKey( Path path) {
+		return ExportPathKey.of( path, exports) ;
+	}
+
+	//--------------------------------------------------------------------------
+	/**
 	 * ファイルハンドルに対応するパスを取得します。<br><br>
 	 *
 	 * <p>メソッド名称： パス取得</p>
@@ -304,7 +318,8 @@ public class FileHandleTable {
 			throw new IllegalArgumentException( "Path is outside export root.") ;
 		}
 
-		FileHandle handle = pathMap.get( normalized) ;
+		ExportPathKey key = new ExportPathKey( normalized, export.isCaseSensitive()) ;
+		FileHandle handle = pathMap.get( key) ;
 
 		// 既存ファイルハンドルが存在する場合
 		if( handle != null) {
@@ -312,7 +327,7 @@ public class FileHandleTable {
 		}
 
 		handle = createHandle( nextFileId()) ;
-		pathMap.put( normalized, handle) ;
+		pathMap.put( key, handle) ;
 		handleMap.put( handle.key(), normalized) ;
 		markStoreDirty() ;
 		return handle ;
@@ -328,8 +343,7 @@ public class FileHandleTable {
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void forget( Path path) {
-		Path normalized = path.toAbsolutePath().normalize() ;
-		FileHandle handle = pathMap.remove( normalized) ;
+		FileHandle handle = pathMap.remove( pathKey( path)) ;
 
 		// ハンドルが存在する場合
 		if( handle != null) {
@@ -348,12 +362,12 @@ public class FileHandleTable {
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void forgetTree( Path path) {
-		Path normalized = path.toAbsolutePath().normalize() ;
-		Set<Path> removePaths = new HashSet<Path>() ;
+		ExportPathKey root = pathKey( path) ;
+		Set<ExportPathKey> removePaths = new HashSet<>() ;
 
 		// 削除対象配下のファイルハンドルを集める
-		for( Map.Entry<Path, FileHandle> entry : pathMap.entrySet()) {
-			Path entryPath = entry.getKey() ;
+		for( Map.Entry<ExportPathKey, FileHandle> entry : pathMap.entrySet()) {
+			ExportPathKey entryPath = entry.getKey() ;
 			FileHandle handle = entry.getValue() ;
 
 			// ルートハンドルの場合
@@ -362,7 +376,7 @@ public class FileHandleTable {
 			}
 
 			// 対象配下の場合
-			if( entryPath.startsWith( normalized)) {
+			if( entryPath.startsWith( root)) {
 				removePaths.add( entryPath) ;
 			}
 		}
@@ -373,7 +387,7 @@ public class FileHandleTable {
 		}
 
 		// ファイルハンドルを削除する
-		for( Path removePath : removePaths) {
+		for( ExportPathKey removePath : removePaths) {
 			FileHandle handle = pathMap.remove( removePath) ;
 
 			// ハンドルが存在する場合
@@ -396,10 +410,12 @@ public class FileHandleTable {
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void move( Path source, Path target) {
-		Path sourcePath = source.toAbsolutePath().normalize() ;
-		Path targetPath = target.toAbsolutePath().normalize() ;
-		Map<Path, Path> targetMap = new HashMap<Path, Path>() ;
-		Map<Path, FileHandle> handleMoveMap = new HashMap<Path, FileHandle>() ;
+		ExportPathKey sourceKey = pathKey( source) ;
+		ExportPathKey targetKey = pathKey( target) ;
+		Path sourcePath = sourceKey.path() ;
+		Path targetPath = targetKey.path() ;
+		Set<ExportPathKey> movedSources = new HashSet<>() ;
+		Map<ExportPathKey, FileHandle> handleMoveMap = new HashMap<>() ;
 
 		// 公開ルート外の場合
 		if( !isSameExport( sourcePath, targetPath)) {
@@ -407,20 +423,20 @@ public class FileHandleTable {
 		}
 
 		// 移動対象のファイルハンドルを集める
-		for( Map.Entry<Path, FileHandle> entry : pathMap.entrySet()) {
-			Path entryPath = entry.getKey() ;
+		for( Map.Entry<ExportPathKey, FileHandle> entry : pathMap.entrySet()) {
+			ExportPathKey entryPath = entry.getKey() ;
 
 			// 移動元配下の場合
-			if( entryPath.startsWith( sourcePath)) {
-				Path relativePath = sourcePath.relativize( entryPath) ;
+			if( entryPath.startsWith( sourceKey)) {
+				Path relativePath = sourcePath.relativize( entryPath.path()) ;
 				Path movedPath = targetPath.resolve( relativePath).normalize() ;
-				targetMap.put( entryPath, movedPath) ;
-				handleMoveMap.put( movedPath, entry.getValue()) ;
+				movedSources.add( entryPath) ;
+				handleMoveMap.put( pathKey( movedPath), entry.getValue()) ;
 			}
 		}
 
 		// 既存の移動対象ファイルハンドルを削除する
-		for( Path movedSource : targetMap.keySet()) {
+		for( ExportPathKey movedSource : movedSources) {
 			FileHandle oldHandle = pathMap.remove( movedSource) ;
 
 			// ハンドルが存在する場合
@@ -430,7 +446,9 @@ public class FileHandleTable {
 		}
 
 		// 上書き先の既存ファイルハンドルを削除する
-		for( Path movedTarget : handleMoveMap.keySet()) {
+		Set<ExportPathKey> overwritten = new HashSet<>( handleMoveMap.keySet()) ;
+		overwritten.add( targetKey) ;
+		for( ExportPathKey movedTarget : overwritten) {
 			FileHandle overwrittenHandle = pathMap.remove( movedTarget) ;
 
 			// ハンドルが存在する場合
@@ -440,9 +458,9 @@ public class FileHandleTable {
 		}
 
 		// 移動後のファイルハンドルを登録する
-		for( Map.Entry<Path, FileHandle> entry : handleMoveMap.entrySet()) {
+		for( Map.Entry<ExportPathKey, FileHandle> entry : handleMoveMap.entrySet()) {
 			pathMap.put( entry.getKey(), entry.getValue()) ;
-			handleMap.put( entry.getValue().key(), entry.getKey()) ;
+			handleMap.put( entry.getValue().key(), entry.getKey().path()) ;
 		}
 
 		markStoreDirty() ;
@@ -572,7 +590,12 @@ public class FileHandleTable {
 				}
 
 				FileHandle handle = createHandle( id) ;
-				pathMap.put( path, handle) ;
+				FileHandle previous = pathMap.put( pathKey( path), handle) ;
+				// 比較方法の変更でキーが重複した場合は古い対応を除去する
+				if( previous != null) {
+					handleMap.remove( previous.key()) ;
+				}
+
 				handleMap.put( handle.key(), path) ;
 				maxId = Math.max( maxId, id) ;
 			}
@@ -596,7 +619,7 @@ public class FileHandleTable {
 		properties.setProperty( "nextId", Integer.toString( nextId.get())) ;
 
 		// 管理中のパスとファイルハンドルを永続化形式へ変換する
-		for( Map.Entry<Path, FileHandle> entry : pathMap.entrySet()) {
+		for( Map.Entry<ExportPathKey, FileHandle> entry : pathMap.entrySet()) {
 			int id = getFileId( entry.getValue()) ;
 
 			// ルートの場合
@@ -604,14 +627,15 @@ public class FileHandleTable {
 				continue ;
 			}
 
-			NfsExport export = findExport( entry.getKey()) ;
+			Path path = entry.getKey().path() ;
+			NfsExport export = findExport( path) ;
 
 			// 公開定義が存在しない場合
 			if( export == null) {
 				continue ;
 			}
 
-			Path relativePath = export.getPath().relativize( entry.getKey()) ;
+			Path relativePath = export.getPath().relativize( path) ;
 			properties.setProperty( "root." + id, export.getName()) ;
 			properties.setProperty( "path." + id, relativePath.toString().replace( '\\', '/')) ;
 		}

@@ -18,12 +18,12 @@
 | `SOURCES.md` | このソース配布手順。`README.md` は本製品の案内 |
 
 SWT の jar と native ソースは同じリリースのビルドに対応します。runtime の配布では、Java 21 という主バージョンだけでなく、配布元・パッチ版・ビルド番号を一致させます。
-現行の配布用 JDK は `dependencies/components.json` に指定する Windows x64 向け Eclipse Temurin 21.0.11+10 です。異なる JDK での通常ビルドは可能ですが、配布用 runtime に採用する場合は対応ソースと版情報も更新してください。
+配布用 JDK は `dependencies/components.json` に指定する Windows x64 向け Eclipse Temurin 21.0.13.1+2 です。異なる JDK での通常ビルドは可能ですが、配布用 runtime に採用する場合は対応ソースと版情報も更新してください。
 
 ## 作成
 
 ```powershell
-.\scripts\prepare-release-sources.ps1 -JdkPath 'C:\path\to\jdk-21.0.11+10'
+.\scripts\prepare-release-sources.ps1 -JdkPath 'C:\path\to\jdk-21.0.13.1+2'
 ```
 
 取得ファイルは `work/tmp/dependencies` にキャッシュし、SHA-256 を検証します。初回は OpenJDK のソース約115 MBを含むダウンロードが発生します。

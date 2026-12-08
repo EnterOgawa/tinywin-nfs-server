@@ -24,5 +24,6 @@ if( $existing.Status -eq "Stopped") {
 	exit 0
 }
 
-Stop-Service -Name $serviceName
-Get-Service -Name $serviceName
+Stop-Service -Name $serviceName -NoWait
+$existing.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+$existing

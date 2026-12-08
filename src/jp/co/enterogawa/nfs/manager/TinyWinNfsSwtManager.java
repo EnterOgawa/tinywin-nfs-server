@@ -14,6 +14,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -21,8 +22,10 @@ import java.security.CodeSource;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -54,8 +57,10 @@ import org.eclipse.swt.widgets.TableItem;
 import org.eclipse.swt.widgets.Text;
 
 import jp.co.enterogawa.nfs.config.ConfigBackup;
+import jp.co.enterogawa.nfs.config.NfsExport;
 import jp.co.enterogawa.nfs.config.NfsServerConfig;
 import jp.co.enterogawa.nfs.config.TinyWinNfsPaths;
+import jp.co.enterogawa.nfs.config.WindowsCaseSensitivity;
 import jp.co.enterogawa.nfs.diagnostic.NfsDiagnostics;
 import jp.co.enterogawa.nfs.diagnostic.NfsDiagnostics.DiagnosticMessage;
 import jp.co.enterogawa.nfs.diagnostic.NfsDiagnostics.DiagnosticReport;
@@ -94,7 +99,7 @@ public class TinyWinNfsSwtManager {
 	private static final String			PRODUCT_NAME = "TinyWinNFS Server" ;
 
 	/** 製品バージョン */
-	private static final String			PRODUCT_VERSION = "2.1.0" ;
+	private static final String			PRODUCT_VERSION = "2.2.0" ;
 
 	/** ログ読込最大バイト数 */
 	private static final long			MAX_LOG_READ_BYTES = 1024L * 1024L ;
@@ -187,6 +192,9 @@ public class TinyWinNfsSwtManager {
 	/** サービス操作ボタン */
 	private final List<Button>			serviceActionButtons = new ArrayList<Button>() ;
 
+	/** サービス操作の実行状態 */
+	private boolean						serviceOperationRunning ;
+
 	/** export名 */
 	private Text						exportNameText ;
 
@@ -204,6 +212,9 @@ public class TinyWinNfsSwtManager {
 
 	/** export書込可否 */
 	private Button						exportWritableButton ;
+
+	/** ファイル名の大文字・小文字区別 */
+	private Button						exportCaseSensitiveButton ;
 
 	/** 許可クライアント */
 	private Text						exportAllowedClientsText ;
@@ -499,6 +510,7 @@ public class TinyWinNfsSwtManager {
 		createTableColumn( exportTable, text( "column.folder"), 360) ;
 		createTableColumn( exportTable, text( "column.writable"), 80) ;
 		createTableColumn( exportTable, text( "column.allowedClients"), 160) ;
+		createTableColumn( exportTable, text( "column.caseSensitive"), 135) ;
 		exportTable.addSelectionListener( new SelectionAdapter() {
 			@Override
 			public void widgetSelected( SelectionEvent event) {
@@ -518,6 +530,10 @@ public class TinyWinNfsSwtManager {
 		exportWritableButton = new Button( shareGroup, SWT.CHECK) ;
 		exportWritableButton.setText( text( "label.writable") ) ;
 		exportWritableButton.setLayoutData( createSpanData( 2)) ;
+		new Label( shareGroup, SWT.NONE) ;
+		exportCaseSensitiveButton = new Button( shareGroup, SWT.CHECK) ;
+		exportCaseSensitiveButton.setText( text( "label.caseSensitive")) ;
+		exportCaseSensitiveButton.setLayoutData( createSpanData( 2)) ;
 		createLabel( shareGroup, text( "label.allowedClients") ) ;
 		exportAllowedClientsText = createText( shareGroup, SWT.BORDER) ;
 		exportAllowedClientsText.setLayoutData( createSpanData( 2)) ;
@@ -560,8 +576,8 @@ public class TinyWinNfsSwtManager {
 
 		Composite buttons = createButtonRow( panel) ;
 		createButton( buttons, text( "button.reload"), event -> loadConfig()) ;
-		createButton( buttons, text( "button.save"), event -> saveConfig()) ;
-		createButton( buttons, text( "button.saveRestart"), event -> saveConfigAndRestart()) ;
+		createButton( buttons, text( "button.save"), event -> saveConfig( false, null)) ;
+		createButton( buttons, text( "button.saveRestart"), event -> saveConfig( true, null)) ;
 		return panel ;
 	}
 
@@ -629,8 +645,8 @@ public class TinyWinNfsSwtManager {
 
 		Composite buttons = createButtonRow( panel) ;
 		createButton( buttons, text( "button.reload"), event -> loadConfig()) ;
-		createButton( buttons, text( "button.save"), event -> saveConfig()) ;
-		createButton( buttons, text( "button.saveRestart"), event -> saveConfigAndRestart()) ;
+		createButton( buttons, text( "button.save"), event -> saveConfig( false, null)) ;
+		createButton( buttons, text( "button.saveRestart"), event -> saveConfig( true, null)) ;
 		createButton( buttons, text( "button.exportConfig"), event -> exportConfig()) ;
 		createButton( buttons, text( "button.importConfig"), event -> importConfig()) ;
 		createButton( buttons, text( "button.resetDefaults"), event -> resetDefaultConfig()) ;
@@ -1182,7 +1198,8 @@ public class TinyWinNfsSwtManager {
 
 				// 共有定義が入力されている場合
 				if(( !name.isEmpty() && !path.isEmpty())) {
-					shareEntries.add( new ShareEntry( name, resolveSharePath( path).toString(), writable, allowedClients)) ;
+					boolean caseSensitive = Boolean.parseBoolean( properties.getProperty( prefix + "case.sensitive", "false").trim()) ;
+					shareEntries.add( new ShareEntry( name, resolveSharePath( path).toString(), writable, allowedClients, caseSensitive)) ;
 				}
 			}
 		}
@@ -1194,7 +1211,8 @@ public class TinyWinNfsSwtManager {
 					properties.getProperty( "export.name", "/export").trim(),
 					resolveSharePath( path).toString(),
 					Boolean.parseBoolean( properties.getProperty( "export.writable", "true")),
-					properties.getProperty( "export.allowed.clients", "" ).trim())) ;
+					properties.getProperty( "export.allowed.clients", "" ).trim(),
+					Boolean.parseBoolean( properties.getProperty( "export.case.sensitive", "false").trim()))) ;
 		}
 
 		refreshShareTable() ;
@@ -1218,7 +1236,8 @@ public class TinyWinNfsSwtManager {
 					entry.getName(),
 					entry.getPath(),
 					boolText( entry.isWritable()),
-					displayAllowedClients( entry.getAllowedClients()) }) ;
+					displayAllowedClients( entry.getAllowedClients()),
+					boolText( entry.isCaseSensitive()) }) ;
 		}
 	}
 
@@ -1238,6 +1257,7 @@ public class TinyWinNfsSwtManager {
 			exportNameText.setText( "" ) ;
 			exportPathText.setText( "" ) ;
 			exportWritableButton.setSelection( true) ;
+			exportCaseSensitiveButton.setSelection( false) ;
 			exportAllowedClientsText.setText( "" ) ;
 			updateMountCommand() ;
 			return ;
@@ -1249,6 +1269,7 @@ public class TinyWinNfsSwtManager {
 		exportNameText.setText( entry.getName()) ;
 		exportPathText.setText( entry.getPath()) ;
 		exportWritableButton.setSelection( entry.isWritable()) ;
+		exportCaseSensitiveButton.setSelection( entry.isCaseSensitive()) ;
 		exportAllowedClientsText.setText( entry.getAllowedClients()) ;
 		updateMountCommand() ;
 	}
@@ -1342,7 +1363,8 @@ public class TinyWinNfsSwtManager {
 				exportNameText.getText().trim(),
 				exportPathText.getText().trim(),
 				exportWritableButton.getSelection(),
-				exportAllowedClientsText.getText().trim()) ;
+				exportAllowedClientsText.getText().trim(),
+				exportCaseSensitiveButton.getSelection()) ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -1365,7 +1387,7 @@ public class TinyWinNfsSwtManager {
 			return shareEntries.get( 0) ;
 		}
 
-		return new ShareEntry( "/export", defaultExportPath().toString(), true, "" ) ;
+		return new ShareEntry( "/export", defaultExportPath().toString(), true, "", false) ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -1688,44 +1710,52 @@ public class TinyWinNfsSwtManager {
 	 *
 	 * <p>メソッド名称： 設定保存</p>
 	 *
-	 * @return	判定結果
-	 * <ul>
-	 * <li>false: 保存失敗</li>
-	 * <li>true: 保存成功</li>
-	 * </ul>
+	 * @param restart	保存後にサービスを再起動するか
+	 * @param successMessageKey	保存成功時に追加表示するメッセージキー
 	 */
 	//--------------------------------------------------------------------------
-	private boolean saveConfig() {
+	private void saveConfig( boolean restart, String successMessageKey) {
 		try {
 			applySelectedShare() ;
 			validateFields() ;
 			Path configDirectory = configPath.getParent() ;
 
-			// 保護されたインストール先に一般ユーザーで保存する場合
-			if( shouldRequireAdministratorForConfigSave( configDirectory)) {
-				showConfigurationSaveAdminRequired() ;
-				return false ;
-			}
+			List<String> lines = buildConfigLines() ;
+			runConfigurationUpdate( () -> {
+				try {
+					// 保護されたインストール先に一般ユーザーで保存する場合
+					if( shouldRequireAdministratorForConfigSave( configDirectory)) {
+						runOnUi( this::showConfigurationSaveAdminRequired) ;
+						return ;
+					}
 
-			Files.createDirectories( configDirectory) ;
-			Path backupPath = writeValidatedConfig( configDirectory, buildConfigLines()) ;
-			updateMountCommand() ;
-			appendLog( text( "log.configurationSaved")) ;
-			appendConfigurationWarnings() ;
+					// 再起動を指定した場合は保存前に権限を確認する
+					if(( restart && !isAdministrator())) {
+						throw new IOException( text( "error.adminRequired")) ;
+					}
 
-			// バックアップを作成した場合
-			if( backupPath != null) {
-				appendLog( format( "log.configurationBackupCreated", backupPath)) ;
-			}
-
-			return true ;
-		} catch( AccessDeniedException adex) {
-			showConfigurationSaveAdminRequired() ;
-			return false ;
+					Files.createDirectories( configDirectory) ;
+					ConfigSaveResult saved = writeValidatedConfig( configDirectory, lines) ;
+					appendLog( text( "log.configurationSaved")) ;
+					completeConfigurationSave( saved, restart) ;
+					runOnUi( () -> {
+						updateMountCommand() ;
+						appendConfigurationWarnings() ;
+						// 追加の成功通知が指定されている場合
+						if( successMessageKey != null) {
+							appendLog( text( successMessageKey)) ;
+						}
+					}) ;
+				} catch( AccessDeniedException ex) {
+					runOnUi( this::showConfigurationSaveAdminRequired) ;
+				} catch( IOException | RuntimeException ex) {
+					appendLog( format( "log.configurationSaveFailed", ex.getMessage())) ;
+					showError( text( "error.configurationSaveFailed"), ex) ;
+				}
+			}) ;
 		} catch( Exception ex) {
 			appendLog( format( "log.configurationSaveFailed", ex.getMessage())) ;
 			showError( text( "error.configurationSaveFailed"), ex) ;
-			return false ;
 		}
 	}
 
@@ -1754,6 +1784,7 @@ public class TinyWinNfsSwtManager {
 		lines.add( "export.path=" + escapePath( firstShare.getPath()) ) ;
 		lines.add( "export.writable=" + firstShare.isWritable()) ;
 		lines.add( "export.allowed.clients=" + firstShare.getAllowedClients()) ;
+		lines.add( "export.case.sensitive=" + firstShare.isCaseSensitive()) ;
 		lines.add( "" ) ;
 		lines.add( "exports.count=" + shareEntries.size()) ;
 
@@ -1765,6 +1796,7 @@ public class TinyWinNfsSwtManager {
 			lines.add( prefix + "path=" + escapePath( entry.getPath()) ) ;
 			lines.add( prefix + "writable=" + entry.isWritable()) ;
 			lines.add( prefix + "allowed.clients=" + entry.getAllowedClients()) ;
+			lines.add( prefix + "case.sensitive=" + entry.isCaseSensitive()) ;
 		}
 
 		lines.add( "" ) ;
@@ -1822,21 +1854,166 @@ public class TinyWinNfsSwtManager {
 	 *
 	 * @param configDirectory	設定ディレクトリ
 	 * @param lines	設定行
-	 * @return	既存設定のバックアップパス。バックアップがない場合は null
+	 * @return	設定保存結果
 	 * @throws IOException	書込異常
 	 */
 	//--------------------------------------------------------------------------
-	private Path writeValidatedConfig( Path configDirectory, List<String> lines) throws IOException {
+	private ConfigSaveResult writeValidatedConfig( Path configDirectory, List<String> lines) throws IOException {
 		Path temporaryPath = Files.createTempFile( configDirectory, "nfs-server-", ".properties") ;
 
 		try {
 			Files.write( temporaryPath, lines, StandardCharsets.UTF_8) ;
-			NfsServerConfig.load( temporaryPath) ;
-			Path backupPath = ConfigBackup.backupIfExists( configPath) ;
-			moveConfigIntoPlace( temporaryPath) ;
-			return backupPath ;
+			return installValidatedConfig( temporaryPath) ;
 		} finally {
 			Files.deleteIfExists( temporaryPath) ;
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	/**
+	 * 共有フォルダの区別属性を準備し、検証済み設定を保存します。<br><br>
+	 *
+	 * <p>メソッド名称： 共有属性反映と設定保存</p>
+	 *
+	 * @param temporaryPath	検証する一時設定ファイル
+	 * @return	設定保存結果
+	 * @throws IOException	共有フォルダの属性設定または設定反映異常
+	 */
+	//--------------------------------------------------------------------------
+	private ConfigSaveResult installValidatedConfig( Path temporaryPath) throws IOException {
+		NfsServerConfig config = NfsServerConfig.load( temporaryPath) ;
+		Properties previous = new Properties() ;
+		// 旧設定で明示的に区別を有効にしたフォルダを確認する
+		if( Files.isRegularFile( configPath)) {
+			try( var reader = Files.newBufferedReader( configPath, StandardCharsets.UTF_8)) {
+				previous.load( reader) ;
+			}
+		}
+
+		int count = parseInt( previous.getProperty( "exports.count"), 0) ;
+		Set<Path> previousCaseSensitiveFolders = new HashSet<>() ;
+		// 単一共有と複数共有の両形式から旧フォルダを集める
+		for( int i = 0; i < Math.max( 1, count); i++) {
+			String prefix = count > 0 ? "exports." + (i + 1) + "." : "export." ;
+			String oldPath = previous.getProperty( prefix + "path", "").trim() ;
+			// 大文字・小文字の区別が設定されていた場合
+			if(( !oldPath.isEmpty() && Boolean.parseBoolean( previous.getProperty( prefix + "case.sensitive", "false").trim()))) {
+				previousCaseSensitiveFolders.add( resolveSharePath( oldPath)) ;
+			}
+		}
+
+		List<NfsExport> changes = new ArrayList<>() ;
+		// 追加・変更する共有のフォルダ属性を確認する
+		for( NfsExport export : config.getExports()) {
+			Path folder = export.getPath() ;
+			boolean caseSensitive = export.isCaseSensitive() ;
+			// 区別の設定に関係しない共有の場合
+			if(( !caseSensitive && !previousCaseSensitiveFolders.contains( folder))) {
+				continue ;
+			}
+
+			// 属性変更前にフォルダの状態を確認する
+			if( WindowsCaseSensitivity.isEnabled( folder) != caseSensitive) {
+				try {
+					WindowsCaseSensitivity.requireEmptyDirectory( folder) ;
+				} catch( DirectoryNotEmptyException ex) {
+					String messageKey = caseSensitive ? "error.caseSensitiveEnableNonEmpty" : "error.caseSensitiveDisableNonEmpty" ;
+					throw new IOException( format( messageKey, folder), ex) ;
+				}
+
+				changes.add( export) ;
+				continue ;
+			}
+
+			// 区別が設定済みの共有は配下のフォルダも確認する
+			if( caseSensitive) {
+				WindowsCaseSensitivity.validateTree( folder) ;
+			}
+		}
+
+		boolean stopRequired = false ;
+		// 属性変更が必要な場合に権限とサービス状態を確認する
+		if( !changes.isEmpty()) {
+			// 管理者権限がない場合
+			if( !isAdministrator()) {
+				throw new IOException( text( "error.caseSensitiveAdmin")) ;
+			}
+
+			ProcessResult result = runCommand( List.of( "powershell.exe", "-NoProfile", "-Command",
+					"$ErrorActionPreference='Stop'; $names=@('" + SERVICE_NAME + "','" + String.join( "','", LEGACY_SERVICE_NAMES) + "'); "
+					+ "$all=Get-Service; "
+					+ "$installed=@(foreach($name in $names) { $all | Where-Object Name -eq $name }); "
+					+ "$active=@($installed | Where-Object Status -ne 'Stopped'); "
+					+ "if (!$active.Count) { 'Stopped'; exit 0 }; "
+					+ "if ($active.Count -eq 1 -and $active[0].Name -eq $installed[0].Name "
+					+ "-and $active[0].Status -eq 'Running') { 'Running'; exit 0 }; "
+					+ "exit 1" )) ;
+			// 停止対象が複数あるか、サービス状態が切り替わっている場合
+			if( result.getExitCode() != 0) {
+				throw new IOException( text( "error.caseSensitiveServiceBusy")) ;
+			}
+
+			switch( result.getOutput().strip()) {
+				case "Running":
+					stopRequired = true ;
+					break ;
+
+				case "Stopped":
+					break ;
+
+				default:
+					throw new IOException( text( "error.caseSensitiveServiceBusy")) ;
+			}
+		}
+
+		Path backupPath = ConfigBackup.backupIfExists( configPath) ;
+		List<NfsExport> applied = new ArrayList<>() ;
+		boolean serviceStopped = false ;
+		try {
+			// 既存サービスが動作中の場合は停止を待ってから属性を変更する
+			if( stopRequired) {
+				appendLog( text( "log.caseSensitiveStoppingService")) ;
+				ProcessResult stopped = runConfigurationServiceScript( "stop-service.ps1") ;
+				// サービスを停止できなかった場合
+				if( stopped.getExitCode() != 0) {
+					throw new IOException( text( "error.caseSensitiveStopFailed")) ;
+				}
+
+				serviceStopped = true ;
+			}
+
+			// 設定ファイルを置き換える前に必要な属性を反映する
+			for( NfsExport export : changes) {
+				applied.add( export) ;
+				WindowsCaseSensitivity.setEnabled( export.getPath(), export.isCaseSensitive()) ;
+			}
+
+			moveConfigIntoPlace( temporaryPath) ;
+			return new ConfigSaveResult( backupPath, serviceStopped) ;
+		} catch( IOException | RuntimeException ex) {
+			boolean restored = true ;
+			// 保存失敗時は反映を試みた属性を元に戻す
+			for( NfsExport export : applied.reversed()) {
+				try {
+					WindowsCaseSensitivity.setEnabled( export.getPath(), !export.isCaseSensitive()) ;
+				} catch( IOException | RuntimeException restoreFailure) {
+					restored = false ;
+					ex.addSuppressed( restoreFailure) ;
+					appendLog( restoreFailure.getMessage()) ;
+				}
+			}
+
+			// 属性を戻せなかった場合は停止状態で原因を確認できるようにする
+			if( !restored) {
+				throw new IOException( ex.getMessage() + System.lineSeparator() + text( "error.configurationAttributesRestoreFailed"), ex) ;
+			}
+
+			// 元の属性に戻った場合は、それまで稼働していたサービスを復旧する
+			if(( serviceStopped && runConfigurationServiceScript( "start-service.ps1").getExitCode() != 0)) {
+				throw new IOException( ex.getMessage() + System.lineSeparator() + text( "error.configurationServiceRestoreFailed"), ex) ;
+			}
+
+			throw ex ;
 		}
 	}
 
@@ -1890,7 +2067,13 @@ public class TinyWinNfsSwtManager {
 			}
 
 			Path sourcePath = Path.of( selected).toAbsolutePath().normalize() ;
-			importConfigFromPath( sourcePath) ;
+			runConfigurationUpdate( () -> {
+				try {
+					importConfigFromPath( sourcePath) ;
+				} catch( IOException | RuntimeException ex) {
+					showError( text( "error.configurationImportFailed"), ex) ;
+				}
+			}) ;
 		} catch( Exception ex) {
 			showError( text( "error.configurationImportFailed"), ex) ;
 		}
@@ -1913,16 +2096,10 @@ public class TinyWinNfsSwtManager {
 
 		try {
 			Files.copy( sourcePath, temporaryPath, StandardCopyOption.REPLACE_EXISTING) ;
-			NfsServerConfig.load( temporaryPath) ;
-			Path backupPath = ConfigBackup.backupIfExists( configPath) ;
-			moveConfigIntoPlace( temporaryPath) ;
-			loadConfig() ;
+			ConfigSaveResult saved = installValidatedConfig( temporaryPath) ;
 			appendLog( format( "log.configurationImported", sourcePath)) ;
-
-			// バックアップを作成した場合
-			if( backupPath != null) {
-				appendLog( format( "log.configurationBackupCreated", backupPath)) ;
-			}
+			completeConfigurationSave( saved, false) ;
+			runOnUi( this::loadConfig) ;
 		} finally {
 			Files.deleteIfExists( temporaryPath) ;
 		}
@@ -1948,10 +2125,7 @@ public class TinyWinNfsSwtManager {
 
 		applyProperties( new Properties()) ;
 
-		// 既定設定の保存に成功した場合
-		if( saveConfig()) {
-			appendLog( text( "log.configurationReset")) ;
-		}
+		saveConfig( false, "log.configurationReset") ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -2091,30 +2265,99 @@ public class TinyWinNfsSwtManager {
 
 	//--------------------------------------------------------------------------
 	/**
-	 * 設定を保存してサービスを再起動します。<br><br>
+	 * 保存後のバックアップ表示とサービス起動を行います。<br><br>
 	 *
 	 * <p>メソッド名称： 設定保存サービス再起動</p>
+	 *
+	 * @param saved 設定保存結果
+	 * @param restart ユーザーが再起動を指定したか
 	 */
 	//--------------------------------------------------------------------------
-	private void saveConfigAndRestart() {
-		boolean saved = saveConfig() ;
+	private void completeConfigurationSave( ConfigSaveResult saved, boolean restart) {
+		// バックアップを作成した場合
+		if( saved.backupPath() != null) {
+			appendLog( format( "log.configurationBackupCreated", saved.backupPath())) ;
+		}
 
-		// 保存に成功した場合
-		if( saved) {
-			appendLog( text( "log.restartAfterSaveStarted")) ;
-			runPrivilegedScriptAsync( "restart-service.ps1", result -> {
-				refreshStatus() ;
+		// 単なる保存でサービスを一時停止していない場合
+		if(( !restart && !saved.serviceStopped())) {
+			return ;
+		}
 
-				// 再起動に成功した場合
-				if( result.getExitCode() == 0) {
-					appendLog( text( "log.restartAfterSaveSucceeded")) ;
-				}
-				// 再起動に失敗した場合
-				else {
-					appendLog( format( "log.restartAfterSaveFailed", result.getExitCode())) ;
+		appendLog( text( "log.restartAfterSaveStarted")) ;
+		String script = saved.serviceStopped() ? "start-service.ps1" : "restart-service.ps1" ;
+		ProcessResult result = runConfigurationServiceScript( script) ;
+		// 起動に成功した場合
+		if( result.getExitCode() == 0) {
+			appendLog( text( "log.restartAfterSaveSucceeded")) ;
+		} else {
+			// 保存済みの設定は保持して起動失敗を通知する
+			String message = format( "log.restartAfterSaveFailed", result.getExitCode()) ;
+			appendLog( message) ;
+			showError( message, new IOException( result.getCombinedOutput().strip())) ;
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	/**
+	 * 設定の保存中にサービススクリプトを同期実行します。<br><br>
+	 *
+	 * <p>メソッド名称： 設定反映用サービススクリプト実行</p>
+	 *
+	 * @param scriptName スクリプト名
+	 * @return 実行結果
+	 */
+	//--------------------------------------------------------------------------
+	private ProcessResult runConfigurationServiceScript( String scriptName) {
+		Path scriptPath = rootPath.resolve( "scripts").resolve( scriptName) ;
+		ProcessResult result = runCommand( List.of( "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+				"-File", scriptPath.toString())) ;
+		appendLog( result.getCombinedOutput()) ;
+		runOnUi( () -> showServiceResult( scriptName, result)) ;
+		return result ;
+	}
+
+	//--------------------------------------------------------------------------
+	/**
+	 * 設定変更をバックグラウンドで実行します。<br><br>
+	 *
+	 * <p>メソッド名称： 設定変更非同期実行</p>
+	 *
+	 * @param update 設定変更処理
+	 */
+	//--------------------------------------------------------------------------
+	private void runConfigurationUpdate( Runnable update) {
+		// サービス操作と並行して設定を変更しない
+		if( serviceOperationRunning) {
+			showError( text( "error.caseSensitiveServiceBusy"), null) ;
+			return ;
+		}
+
+		shell.setEnabled( false) ;
+		try {
+			Thread.ofPlatform().name( "manager-config-update").start( () -> {
+				try {
+					update.run() ;
+				} finally {
+					runOnUi( () -> {
+						shell.setEnabled( true) ;
+						refreshStatus() ;
+					}) ;
 				}
 			}) ;
+		} catch( RuntimeException ex) {
+			shell.setEnabled( true) ;
+			throw ex ;
 		}
+	}
+
+	/**
+	 * 設定ファイルの保存結果を保持します。
+	 *
+	 * @param backupPath 作成したバックアップのパス
+	 * @param serviceStopped 属性変更のため稼働中のサービスを停止したか
+	 */
+	private record ConfigSaveResult(Path backupPath, boolean serviceStopped) {
 	}
 
 	//--------------------------------------------------------------------------
@@ -2375,7 +2618,21 @@ public class TinyWinNfsSwtManager {
 	 */
 	//--------------------------------------------------------------------------
 	private String escapePath( String path) {
-		return path.trim().replace( "\\", "\\\\" ) ;
+		StringBuilder escaped = new StringBuilder() ;
+		// PropertiesのUTF-8読込とISO-8859-1読込でパスを同じ値にする
+		for( char character : path.trim().toCharArray()) {
+			// パス区切りや非ASCII文字をProperties形式で保持する
+			if( character == '\\') {
+				escaped.append( "\\\\") ;
+			// ASCII外の文字の場合
+			} else if( character > 0x7e) {
+				escaped.append( String.format( "\\u%04x", (int)character)) ;
+			} else {
+				escaped.append( character) ;
+			}
+		}
+
+		return escaped.toString() ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -3925,6 +4182,7 @@ public class TinyWinNfsSwtManager {
 	 */
 	//--------------------------------------------------------------------------
 	private void setServiceOperationRunning( boolean running) {
+		serviceOperationRunning = running ;
 		// サービス操作ボタンを切り替える
 		for( Button button : serviceActionButtons) {
 			// ボタンが破棄済みではない場合
@@ -4725,6 +4983,9 @@ public class TinyWinNfsSwtManager {
 		/** 許可クライアント */
 		private final String				allowedClients ;
 
+		/** ファイル名の大文字・小文字区別 */
+		private final boolean				caseSensitive ;
+
 		//----------------------------------------------------------------------
 		/**
 		 * インスタンスを生成します。<br><br>
@@ -4735,13 +4996,24 @@ public class TinyWinNfsSwtManager {
 		 * @param path	公開パス
 		 * @param writable	書込可否
 		 * @param allowedClients	許可クライアント
+		 * @param caseSensitive	大文字・小文字の区別
 		 */
 		//----------------------------------------------------------------------
-		ShareEntry( String name, String path, boolean writable, String allowedClients) {
+		ShareEntry( String name, String path, boolean writable, String allowedClients, boolean caseSensitive) {
 			this.name = name == null ? "" : name.trim() ;
 			this.path = path == null ? "" : path.trim() ;
 			this.writable = writable ;
 			this.allowedClients = allowedClients == null ? "" : allowedClients.trim() ;
+			this.caseSensitive = caseSensitive ;
+		}
+
+		/**
+		 * ファイル名の大文字・小文字を区別する設定を取得します。
+		 *
+		 * @return	区別する場合はtrue
+		 */
+		boolean isCaseSensitive() {
+			return caseSensitive ;
 		}
 
 		//----------------------------------------------------------------------

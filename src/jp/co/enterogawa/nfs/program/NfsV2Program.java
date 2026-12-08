@@ -33,6 +33,8 @@ import java.util.concurrent.TimeUnit;
 
 import jp.co.enterogawa.nfs.config.NfsExport;
 import jp.co.enterogawa.nfs.config.NfsServerConfig;
+import jp.co.enterogawa.nfs.config.WindowsCaseSensitivity;
+import jp.co.enterogawa.nfs.export.ExportPathKey;
 import jp.co.enterogawa.nfs.export.FileHandle;
 import jp.co.enterogawa.nfs.export.FileHandleTable;
 import jp.co.enterogawa.nfs.export.NfsModeStore;
@@ -79,6 +81,9 @@ public class NfsV2Program implements RpcProgram {
 
 	/** 書込権限ビット */
 	private static final int				MODE_WRITE_BITS = 0222 ;
+
+	/** 旧NFSv2クライアントが送る16ビットのモード未指定値 */
+	private static final int				MODE_UNSET_LEGACY = 0xffff ;
 
 	/** READDIR通常cookie基底値 */
 	private static final int				READDIR_COOKIE_BASE = 0x10000 ;
@@ -163,7 +168,7 @@ public class NfsV2Program implements RpcProgram {
 	private final NfsModeStore			modeStore ;
 
 	/** NFS経由hard linkグループ */
-	private final Map<Path, HardLinkGroup> hardLinkGroups = new HashMap<Path, HardLinkGroup>() ;
+	private final Map<ExportPathKey, HardLinkGroup> hardLinkGroups = new HashMap<>() ;
 
 	//--------------------------------------------------------------------------
 	/**
@@ -603,7 +608,7 @@ public class NfsV2Program implements RpcProgram {
 
 		try {
 			writeFileCache.close( path) ;
-			int status = applySetAttributes( path, attributes, true) ;
+			int status = applySetAttributes( path, attributes, true, true) ;
 
 			// 属性反映が失敗した場合
 			if( status != NfsStatus.OK) {
@@ -972,7 +977,7 @@ public class NfsV2Program implements RpcProgram {
 		try {
 			Files.createFile( target.getPath()) ;
 			initializeOwner( target.getPath(), attributes) ;
-			int status = applySetAttributes( target.getPath(), attributes, true) ;
+			int status = applySetAttributes( target.getPath(), attributes, true, false) ;
 
 			// 属性反映が失敗した場合
 			if( status != NfsStatus.OK) {
@@ -987,7 +992,7 @@ public class NfsV2Program implements RpcProgram {
 			return ;
 		}
 
-		logMutation( "CREATE", target.getPath(), NfsStatus.OK, "" ) ;
+		logMutation( "CREATE", target.getPath(), NfsStatus.OK, attributes.describe()) ;
 		FileHandle handle = handleTable.getOrCreate( target.getPath()) ;
 		writeDiropResult( response, target.getPath(), handle) ;
 	}
@@ -1284,7 +1289,7 @@ public class NfsV2Program implements RpcProgram {
 		try {
 			Files.createSymbolicLink( target.getPath(), Path.of( linkTarget)) ;
 			initializeOwner( target.getPath(), attributes) ;
-			int status = applySetAttributes( target.getPath(), attributes, false) ;
+			int status = applySetAttributes( target.getPath(), attributes, false, false) ;
 
 			// 属性反映が失敗した場合
 			if( status != NfsStatus.OK) {
@@ -1351,9 +1356,9 @@ public class NfsV2Program implements RpcProgram {
 		}
 
 		try {
-			Files.createDirectory( target.getPath()) ;
+			WindowsCaseSensitivity.createDirectory( target.getPath(), handleTable.getExport( target.getPath())) ;
 			initializeOwner( target.getPath(), attributes) ;
-			int status = applySetAttributes( target.getPath(), attributes, false) ;
+			int status = applySetAttributes( target.getPath(), attributes, false, false) ;
 
 			// 属性反映が失敗した場合
 			if( status != NfsStatus.OK) {
@@ -1368,7 +1373,7 @@ public class NfsV2Program implements RpcProgram {
 			return ;
 		}
 
-		logMutation( "MKDIR", target.getPath(), NfsStatus.OK, "" ) ;
+		logMutation( "MKDIR", target.getPath(), NfsStatus.OK, attributes.describe()) ;
 		FileHandle handle = handleTable.getOrCreate( target.getPath()) ;
 		writeDiropResult( response, target.getPath(), handle) ;
 	}
@@ -1824,15 +1829,16 @@ public class NfsV2Program implements RpcProgram {
 	 * @param path	対象パス
 	 * @param attributes	属性
 	 * @param allowSize	サイズ変更可否
+	 * @param applyDosMode	通常ファイルのDOS読込専用属性を反映するか
 	 * @return	NFSステータス
 	 * @throws IOException	反映異常
 	 */
 	//--------------------------------------------------------------------------
-	private int applySetAttributes( Path path, SetAttributes attributes, boolean allowSize) throws IOException {
-		// サイズ指定がある場合
-		if( attributes.hasSize()) {
-			// サイズ変更不可の場合
-			if(( !allowSize || !Files.isRegularFile( path, LinkOption.NOFOLLOW_LINKS))) {
+	private int applySetAttributes( Path path, SetAttributes attributes, boolean allowSize, boolean applyDosMode) throws IOException {
+		// CREATEまたはSETATTRでサイズ指定がある場合
+		if(( allowSize && attributes.hasSize())) {
+			// ファイルサイズを変更できない種類の場合
+			if( !Files.isRegularFile( path, LinkOption.NOFOLLOW_LINKS)) {
 				return NfsStatus.INVAL ;
 			}
 
@@ -1844,7 +1850,12 @@ public class NfsV2Program implements RpcProgram {
 
 		// モード指定がある場合
 		if( attributes.hasMode()) {
-			applyMode( path, attributes.getMode()) ;
+			// SETATTRで通常ファイルのモードを変更する場合
+			if(( applyDosMode && Files.isRegularFile( path, LinkOption.NOFOLLOW_LINKS))) {
+				applyMode( path, attributes.getMode()) ;
+			}
+
+			modeStore.setMode( path, attributes.getMode()) ;
 		}
 
 		// 所有者指定がある場合
@@ -1883,7 +1894,6 @@ public class NfsV2Program implements RpcProgram {
 		// DOS属性が利用可能な場合
 		if( dosView != null) {
 			dosView.setReadOnly( readOnly) ;
-			modeStore.setMode( path, mode) ;
 			return ;
 		}
 
@@ -1892,7 +1902,6 @@ public class NfsV2Program implements RpcProgram {
 			throw new AccessDeniedException( path.toString()) ;
 		}
 
-		modeStore.setMode( path, mode) ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -2257,7 +2266,8 @@ public class NfsV2Program implements RpcProgram {
 		entries.add( new DirectoryEntry( "..", resolveLookupPath( directory, ".."), 2)) ;
 
 		try( var stream = Files.list( directory)) {
-			stream.sorted( Comparator.comparing( path -> path.getFileName().toString().toLowerCase( Locale.ROOT)))
+			stream.sorted( Comparator.comparing( (Path path) -> path.getFileName().toString().toLowerCase( Locale.ROOT))
+							.thenComparing( path -> path.getFileName().toString()))
 					.forEach( path -> entries.add( new DirectoryEntry( path.getFileName().toString(), path, createReadDirCookie( path.getFileName().toString(), entries))) ) ;
 		}
 
@@ -2406,8 +2416,8 @@ public class NfsV2Program implements RpcProgram {
 
 		permissionMode = modeStore.getMode( path, permissionMode) ;
 
-		// 読込専用属性が設定されている場合
-		if( isReadOnlyPath( path)) {
+		// 通常ファイルに読込専用属性が設定されている場合
+		if(( attributes.isRegularFile() && isReadOnlyPath( path))) {
 			permissionMode &= ~MODE_WRITE_BITS ;
 		}
 
@@ -2585,8 +2595,8 @@ public class NfsV2Program implements RpcProgram {
 	 */
 	//--------------------------------------------------------------------------
 	private synchronized void trackHardLink( Path source, Path target) {
-		Path sourceKey = hardLinkKey( source) ;
-		Path targetKey = hardLinkKey( target) ;
+		ExportPathKey sourceKey = handleTable.pathKey( source) ;
+		ExportPathKey targetKey = handleTable.pathKey( target) ;
 		HardLinkGroup group = hardLinkGroups.get( sourceKey) ;
 
 		// 既存グループが存在しない場合
@@ -2610,7 +2620,7 @@ public class NfsV2Program implements RpcProgram {
 	 */
 	//--------------------------------------------------------------------------
 	private synchronized void forgetHardLink( Path path) {
-		Path key = hardLinkKey( path) ;
+		ExportPathKey key = handleTable.pathKey( path) ;
 		HardLinkGroup group = hardLinkGroups.remove( key) ;
 
 		// グループが存在しない場合
@@ -2632,8 +2642,8 @@ public class NfsV2Program implements RpcProgram {
 	 */
 	//--------------------------------------------------------------------------
 	private synchronized void moveHardLink( Path source, Path target) {
-		Path sourceKey = hardLinkKey( source) ;
-		Path targetKey = hardLinkKey( target) ;
+		ExportPathKey sourceKey = handleTable.pathKey( source) ;
+		ExportPathKey targetKey = handleTable.pathKey( target) ;
 		HardLinkGroup group = hardLinkGroups.remove( sourceKey) ;
 
 		// 上書き先の既存追跡を削除する
@@ -2660,7 +2670,7 @@ public class NfsV2Program implements RpcProgram {
 	 */
 	//--------------------------------------------------------------------------
 	private synchronized long getTrackedHardLinkCount( Path path) {
-		HardLinkGroup group = hardLinkGroups.get( hardLinkKey( path)) ;
+		HardLinkGroup group = hardLinkGroups.get( handleTable.pathKey( path)) ;
 
 		// グループが存在しない場合
 		if( group == null) {
@@ -2668,20 +2678,6 @@ public class NfsV2Program implements RpcProgram {
 		}
 
 		return group.size() ;
-	}
-
-	//--------------------------------------------------------------------------
-	/**
-	 * hard link追跡キーを取得します。<br><br>
-	 *
-	 * <p>メソッド名称： hard link追跡キー取得</p>
-	 *
-	 * @param path	対象パス
-	 * @return	追跡キー
-	 */
-	//--------------------------------------------------------------------------
-	private Path hardLinkKey( Path path) {
-		return path.toAbsolutePath().normalize() ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -2808,7 +2804,7 @@ public class NfsV2Program implements RpcProgram {
 		 */
 		//----------------------------------------------------------------------
 		boolean hasMode() {
-			return mode != -1 ;
+			return mode != -1 && mode != MODE_UNSET_LEGACY ;
 		}
 
 		//----------------------------------------------------------------------
@@ -3177,7 +3173,7 @@ public class NfsV2Program implements RpcProgram {
 	//------------------------------------------------------------------------------
 	private static class HardLinkGroup {
 		/** パス */
-		private final Set<Path>			paths = new HashSet<Path>() ;
+		private final Set<ExportPathKey>	paths = new HashSet<>() ;
 
 		//----------------------------------------------------------------------
 		/**
@@ -3198,7 +3194,7 @@ public class NfsV2Program implements RpcProgram {
 		 * @param path	パス
 		 */
 		//----------------------------------------------------------------------
-		void add( Path path) {
+		void add( ExportPathKey path) {
 			paths.add( path) ;
 		}
 
@@ -3211,7 +3207,7 @@ public class NfsV2Program implements RpcProgram {
 		 * @param path	パス
 		 */
 		//----------------------------------------------------------------------
-		void remove( Path path) {
+		void remove( ExportPathKey path) {
 			paths.remove( path) ;
 		}
 

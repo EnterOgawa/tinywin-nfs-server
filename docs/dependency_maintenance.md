@@ -4,7 +4,7 @@
 
 | コンポーネント | 現在の指定 | 通常確認 | 更新時の確認 |
 |---|---|---|---|
-| Java | ビルドは Java 21、配布は Temurin 21.0.11+10 Windows x64 | 版を JDK の `release` から確認 | ベンダーの更新情報、対応ソース、単体・通信・実クライアントの回帰 |
+| Java | ビルドは Java 21、配布は Temurin 21.0.13.1+2 Windows x64 | 版を JDK の `release` から確認 | ベンダーの更新情報、対応ソース、単体・通信・実クライアントの回帰 |
 | SWT | 3.129.0 Windows x86_64 | jar の SHA-256 を確認 | GUI、文字表示、アイコン、Java/native ソースとライセンス |
 | WinSW | 2.12.0 NET461 版 | exe の SHA-256 を確認 | .NET Framework 4.8 以降、インストール、停止、再起動、更新、内包ライブラリの通知と対応ソース |
 | CI actions | workflow 内の完全なコミット SHA に固定 | PR で確認 | 上流リリースと permissions の変更 |

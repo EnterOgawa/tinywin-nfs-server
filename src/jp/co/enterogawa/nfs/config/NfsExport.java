@@ -35,6 +35,9 @@ public class NfsExport {
 	/** 許可クライアント */
 	private final List<String>			allowedClients ;
 
+	/** ファイル名の大文字・小文字を区別する設定 */
+	private final boolean				caseSensitive ;
+
 	//--------------------------------------------------------------------------
 	/**
 	 * インスタンスを生成します。<br><br>
@@ -63,10 +66,41 @@ public class NfsExport {
 	 */
 	//--------------------------------------------------------------------------
 	public NfsExport( String name, Path path, boolean writable, List<String> allowedClients) {
+		this( name, path, writable, allowedClients, false) ;
+	}
+
+	//--------------------------------------------------------------------------
+	/**
+	 * インスタンスを生成します。<br><br>
+	 *
+	 * <p>メソッド名称： コンストラクタ</p>
+	 *
+	 * @param name	公開名
+	 * @param path	公開パス
+	 * @param writable	書込可否
+	 * @param allowedClients	許可クライアント
+	 * @param caseSensitive	大文字・小文字の区別
+	 */
+	//--------------------------------------------------------------------------
+	public NfsExport( String name, Path path, boolean writable, List<String> allowedClients, boolean caseSensitive) {
 		this.name = name == null ? "" : name.trim() ;
 		this.path = path.toAbsolutePath().normalize() ;
 		this.writable = writable ;
 		this.allowedClients = allowedClients == null ? List.of() : List.copyOf( allowedClients) ;
+		this.caseSensitive = caseSensitive ;
+	}
+
+	//--------------------------------------------------------------------------
+	/**
+	 * ファイル名の大文字・小文字を区別する設定を取得します。<br><br>
+	 *
+	 * <p>メソッド名称： 大文字・小文字区別取得</p>
+	 *
+	 * @return	trueの場合は区別する
+	 */
+	//--------------------------------------------------------------------------
+	public boolean isCaseSensitive() {
+		return caseSensitive ;
 	}
 
 	//--------------------------------------------------------------------------

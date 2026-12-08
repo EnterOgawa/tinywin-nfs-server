@@ -199,7 +199,8 @@ public class NfsServerConfig {
 					throw new IllegalArgumentException( prefix + "name and " + prefix + "path are required.") ;
 				}
 
-				result.add( new NfsExport( name, TinyWinNfsPaths.resolveConfiguredPath( configBasePath, path), writable, allowedClients)) ;
+				boolean caseSensitive = getBoolean( properties, prefix + "case.sensitive", false) ;
+				result.add( new NfsExport( name, TinyWinNfsPaths.resolveConfiguredPath( configBasePath, path), writable, allowedClients, caseSensitive)) ;
 			}
 
 			return List.copyOf( result) ;
@@ -209,7 +210,8 @@ public class NfsServerConfig {
 		String path = properties.getProperty( "export.path", "export") ;
 		boolean writable = Boolean.parseBoolean( properties.getProperty( "export.writable", "true")) ;
 		List<String> allowedClients = getAllowedClients( properties, "export.allowed.clients") ;
-		result.add( new NfsExport( name, TinyWinNfsPaths.resolveConfiguredPath( configBasePath, path), writable, allowedClients)) ;
+		boolean caseSensitive = getBoolean( properties, "export.case.sensitive", false) ;
+		result.add( new NfsExport( name, TinyWinNfsPaths.resolveConfiguredPath( configBasePath, path), writable, allowedClients, caseSensitive)) ;
 		return List.copyOf( result) ;
 	}
 

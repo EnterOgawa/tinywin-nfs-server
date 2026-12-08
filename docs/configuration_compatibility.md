@@ -1,6 +1,6 @@
 # 設定互換性とデータ配置
 
-この文書は、TinyWinNFS Server v2.1.0 時点の設定ファイル、データ配置、アップグレード方針を整理します。
+この文書は、TinyWinNFS Server v2.2.0 の設定ファイル、データ配置、アップグレード方針を整理します。
 
 ## 標準配置
 
@@ -41,6 +41,7 @@
 | `exports.N.path` | 必須 | 既存ディレクトリが必要 |
 | `exports.N.writable` | `true` | 省略時は書込可 |
 | `exports.N.allowed.clients` | 空欄 | 空欄は全クライアント許可 |
+| `exports.N.case.sensitive` | `false` | ローカル NTFS の共有で大小文字を区別。単一共有形式は `export.case.sensitive` |
 | `uid` / `gid` | `0` | `permission.identity=fixed` 時の属性値 |
 | `permission.identity` | `auto` | `auto` または `fixed` |
 | `file.mode` | `0644` | 通常ファイルの既定NFS属性応答値 |

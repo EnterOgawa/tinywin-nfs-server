@@ -49,13 +49,13 @@ Java 21 で実装し、v2.0.0 から正式版として提供しています。�
 
 現在の対応範囲をまとめました。詳しい条件や未対応の機能は、後半の「使う前に知っておきたいこと」でも確認できます。
 
-| 項目 | v2.1.0 の状態 |
+| 項目 | v2.2.0 の実装範囲 |
 |---|---|
 | NFS | NFSv2 / NFSv3 |
 | MOUNT | MOUNT v1-v3 |
 | 認証 | AUTH_SYS |
 | 通信方式 | UDP / TCP |
-| 共有 | 複数 export、読み書き |
+| 共有 | 複数 export、読み書き、ローカル NTFS での大文字・小文字区別 |
 | ファイル操作 | 通常ファイル、ディレクトリ、rename、remove、mkdir、rmdir、link |
 | NFS 属性 | mode / UID / GID の変更・保持。Windows ACL や Windows 所有者への完全変換ではありません |
 | symlink | `READLINK` / `SYMLINK` 対応。ただし Windows の symlink 作成権限とファイルシステム機能に依存 |
@@ -165,8 +165,8 @@ dist\TinyWinNfsManager
 dist\installer\TinyWinNfsSetup.exe
 ```
 
-同時に対応ソース `dist\installer\TinyWinNfsSources.zip` を生成します。配布用 runtime はコンポーネント一覧に指定した Temurin 21.0.11+10 に固定し、対応ソースとの版を照合します。
-次の配布からサービスラッパーには WinSW NET461 版を使い、OS 側の .NET Framework 4.8 以降を前提にします。インストーラーはその前提を確認します。
+同時に対応ソース `dist\installer\TinyWinNfsSources.zip` を生成します。配布用 runtime はコンポーネント一覧に指定した Temurin 21.0.13.1+2 に固定し、対応ソースとの版を照合します。
+v2.2.0 ではサービスラッパーに WinSW NET461 版を使い、OS 側の .NET Framework 4.8 以降を前提にします。インストーラーはその前提を確認します。
 公開時はユーザーがインストーラーに署名し、exe とソース ZIP を同じリリースへ添付します。CI は署名・公開を行いません。[メンテナー向け手順](docs/maintainer_guide.md)
 
 ## 🔄 Windows サービスとして使う
@@ -220,6 +220,7 @@ C:\ProgramData\EnterOgawa\TinyWinNFS Server\conf\nfs-server.properties
 | `exports.N.path` | `export` | Windows 側共有フォルダ。相対パスはデータルート基準 |
 | `exports.N.writable` | `true` | `true`: 書込可、`false`: 読込専用 |
 | `exports.N.allowed.clients` | 空欄 | 許可する IPv4 アドレスのカンマ区切り。空欄なら全クライアント許可 |
+| `exports.N.case.sensitive` | `false` | ローカル NTFS の共有でファイル名の大文字・小文字を区別。マネージャーから設定可能 |
 
 読み書きできる共有と、読み込み専用の共有を登録する例です。
 
@@ -343,7 +344,7 @@ Windows とクライアント側のファイルシステムには違いがあり
 
 | 項目 | 説明 |
 |---|---|
-| 大文字小文字 | 通常のWindowsフォルダでは `File.h` と `file.h` は同一ファイル扱いです。QNXなど大文字小文字を区別する環境からコピーする場合は事前に衝突を確認してください |
+| 大文字・小文字 | 通常の Windows フォルダでは `File.h` と `file.h` は同一ファイル扱いです。NTFS の共有ではマネージャーで区別を有効にできます。[設定手順](docs/windows_filesystem_constraints.md#大文字小文字) |
 | 予約文字 | Windowsで利用できない文字や予約名は、NFSクライアント側で作成できません |
 | ファイル名長 | NFSv2/v3とWindowsの双方の上限に制限されます。`pathconf.name.max` はNFSv3応答値です |
 | symlink | `READLINK` は Windows symlink のリンク先を返します。`SYMLINK` は Windows 側で symlink 作成が許可されている場合のみ実体として作成します |

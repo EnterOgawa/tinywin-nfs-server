@@ -8,6 +8,7 @@ import java.util.List;
 
 import jp.co.enterogawa.nfs.config.NfsExport;
 import jp.co.enterogawa.nfs.config.NfsServerConfig;
+import jp.co.enterogawa.nfs.config.WindowsCaseSensitivity;
 import jp.co.enterogawa.nfs.export.FileHandleTable;
 import jp.co.enterogawa.nfs.export.NfsModeStore;
 import jp.co.enterogawa.nfs.io.WriteFileCache;
@@ -119,7 +120,7 @@ public class NfsServer {
 	 *
 	 * <p>メソッド名称： サーバー開始</p>
 	 *
-	 * @throws IOException	ソケット異常
+	 * @throws IOException	公開フォルダ属性またはソケット異常
 	 */
 	//--------------------------------------------------------------------------
 	public synchronized void start() throws IOException {
@@ -200,9 +201,11 @@ public class NfsServer {
 	 * 公開パスを検証します。<br><br>
 	 *
 	 * <p>メソッド名称： 公開パス検証</p>
+	 *
+	 * @throws IOException	大文字・小文字区別属性の確認異常
 	 */
 	//--------------------------------------------------------------------------
-	private void validateExportPath() {
+	private void validateExportPath() throws IOException {
 		// 公開パスを検証する
 		for( NfsExport export : config.getExports()) {
 			// 公開パスがディレクトリではない場合
@@ -213,6 +216,11 @@ public class NfsServer {
 			// 書込可能設定だがフォルダへ書き込めない場合
 			if(( export.isWritable() && !Files.isWritable( export.getPath()))) {
 				throw new IllegalStateException( "Export path is not writable: " + export.getPath()) ;
+			}
+
+			// 区別する公開フォルダは配下も同じ属性であることを確認する
+			if( export.isCaseSensitive()) {
+				WindowsCaseSensitivity.validateTree( export.getPath()) ;
 			}
 		}
 	}

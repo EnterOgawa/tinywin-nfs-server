@@ -43,7 +43,7 @@ function Get-TinyWinNfsBuildEnvironment {
 	}
 
 	if( [string]::IsNullOrWhiteSpace($JdkPath)) {
-		$localJdk = "C:\develop\tools\eclipse202503\eclipse\jdk-21.0.11+10"
+		$localJdk = "C:\develop\tools\eclipse202503\eclipse\jdk-21.0.13.1+2"
 		if( Test-Path -LiteralPath $localJdk) {
 			$JdkPath = $localJdk
 		} else {
